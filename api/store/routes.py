@@ -22,7 +22,7 @@ async def get_list_games(
     region: REGION = Query(default=REGION.TURKEY_ENGLISH),
 ):
     """
-    Получение списка игр из PlayStation Store постранично.
+    Получение списка игр из PlayStation Store постранично с таймаутом 15 секунд на каждую игру.
     """
 
     try:
@@ -36,26 +36,19 @@ async def get_list_games(
 
         async def fetch_info(game):
             concept_id = game["id"]
-            logger.debug(f"Загрузка информации об игре {concept_id}")
-            await asyncio.sleep(0.1)
-            # info = await run_in_thread(
-            #     scraper.retrieve_game,
-            #     concept_id=concept_id,
-            #     region=region,
-            # )
-
-            # return concept_id, info
-
             try:
                 logger.debug(f"Загрузка информации об игре {concept_id}")
-
-                info = await run_in_thread(
-                    scraper.retrieve_game,
-                    concept_id=concept_id,
-                    region=region,
+                
+                info = await asyncio.wait_for(
+                    run_in_thread(scraper.retrieve_game, concept_id=concept_id, region=region),
+                    timeout=15
                 )
 
                 return concept_id, info
+
+            except asyncio.TimeoutError:
+                logger.warning(f"Таймаут 15 секунд при загрузке info для игры {concept_id}")
+                return concept_id, None
 
             except Exception as e:
                 logger.error(f"Ошибка получения info для игры {concept_id}: {e}")
