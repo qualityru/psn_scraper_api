@@ -37,7 +37,7 @@ async def get_list_games(
         async def fetch_info(game):
             concept_id = game["id"]
             logger.debug(f"Загрузка информации об игре {concept_id}")
-
+            await asyncio.sleep(0.1)
             # info = await run_in_thread(
             #     scraper.retrieve_game,
             #     concept_id=concept_id,
