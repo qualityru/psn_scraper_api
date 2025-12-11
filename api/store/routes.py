@@ -3,94 +3,79 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, HTTPException, Query
 from loguru import logger
+from sqlalchemy import Float, and_, asc, cast, desc
 
+from api.store.schemas import (GameSchema, GameSort, GamesSchema, Order,
+                               PaginatedGamesSchema, Platform)
+from storage.db.interface import db
+from storage.db.models.games import Game, GamePrice
 from tools import scraper
 from tools.scraper import REGION
 
 router = APIRouter(prefix="/store", tags=["Playstation Store"])
 
 
-async def run_in_thread(func, *args, **kwargs):
-    """Пробрасываем синхронную функцию в тред, чтобы не блокировать event-loop."""
-    loop = asyncio.get_event_loop()
-    return await loop.run_in_executor(None, lambda: func(*args, **kwargs))
-
-
-@router.get("/list_games")
-async def get_list_games(
-    page: int = Query(default=1, ge=1),
-    region: REGION = Query(default=REGION.TURKEY_ENGLISH),
+@router.get("/games", response_model=PaginatedGamesSchema)
+async def get_games(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=200),
+    sort_by: GameSort = Query(GameSort.release_date),
+    order: Order = Query(Order.desc),
 ):
-    """
-    Получение списка игр из PlayStation Store постранично с таймаутом 15 секунд на каждую игру.
-    """
+    offset = (page - 1) * page_size
+    filters = {}
 
     try:
-        logger.info(f"Запрос игр: region={region.value}, page={page}")
-
-        games, current_page, last_page = await run_in_thread(
-            scraper.list_games,
-            page=page,
-            region=region,
+        result = await db.get_rows(
+            model=Game,
+            filter=filters if filters else None,
+            order_by=sort_by.value if sort_by.value else None,
+            order_direction=order.lower(),
+            offset=offset,
+            limit=page_size,
+            load_relations=(Game.prices,),
         )
 
-        async def fetch_info(game):
-            concept_id = game["id"]
-            try:
-                logger.debug(f"Загрузка информации об игре {concept_id}")
-                
-                info = await asyncio.wait_for(
-                    run_in_thread(scraper.retrieve_game, concept_id=concept_id, region=region),
-                    timeout=15
-                )
-
-                return concept_id, info
-
-            except asyncio.TimeoutError:
-                logger.warning(f"Таймаут 15 секунд при загрузке info для игры {concept_id}")
-                return concept_id, None
-
-            except Exception as e:
-                logger.error(f"Ошибка получения info для игры {concept_id}: {e}")
-                return concept_id, None
-
-        tasks = [fetch_info(game) for game in games]
-        results = await asyncio.gather(*tasks)
-
-        info_map = {cid: info for cid, info in results}
-        for game in games:
-            game["info"] = info_map.get(game["id"])
+        total = await db.get_rows_count(
+            model=Game,
+            filter=filters if filters else None,
+        )
+        total = int(total)
+        pages = (total + page_size - 1) // page_size
 
         return {
-            "page": current_page,
-            "last_page": last_page,
-            "len_games": len(games),
-            "games": games,
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+            "pages": pages,
+            "items": result,
         }
-
     except Exception as e:
-        logger.exception(f"Ошибка при получении списка игр: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(f"Ошибка при загрузке списка игр: {e}")
+        raise HTTPException(status_code=500, detail="Ошибка сервера")
 
 
-@router.get("/get_game")
-async def get_game(
-    concept_id: int = Query(default=10014084, ge=1),
-    region: REGION = Query(default=REGION.TURKEY_ENGLISH),
+@router.get("/games/search", response_model=GamesSchema)
+async def search_games_by_title(
+    title: str = Query(..., min_length=1),
 ):
-    """
-    Получение цены игры из PlayStation Store.
-    """
-
     try:
-        logger.info(f"Запрос игр: region={region.value}, page={concept_id}")
-
-        game = await run_in_thread(
-            scraper.retrieve_game, concept_id=concept_id, region=region
+        filters = Game.title.ilike(f"{title}%")
+        result = await db.get_rows(
+            model=Game,
+            filter=filters,
+            order_by="title",
+            order_direction="asc",
+            load_relations=(Game.prices,),
         )
+        if not result:
+            raise HTTPException(
+                status_code=404, detail="Игры с таким названием не найдены"
+            )
 
-        return game
-
+        return {
+            "items": result,
+        }
     except Exception as e:
-        logger.error(f"Ошибка при получении списка игр: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception(f"Ошибка при поиске игр по названию: {e}")
+        raise HTTPException(status_code=500, detail="Ошибка при поиске игр по названию")

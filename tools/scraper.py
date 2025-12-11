@@ -1,10 +1,15 @@
 import ast
 from enum import Enum
-from urllib.request import urlopen
+from urllib.request import (HTTPBasicAuthHandler, ProxyHandler, build_opener,
+                            install_opener, urlopen)
 
 from bs4 import BeautifulSoup
 
+from config import settings
+from tools.free_proxy import ProxyChecker
+
 BASE_URL = "https://store.playstation.com"
+PROXY = f"http://{settings.PROXY_USERNAME}:{settings.PROXY_PASSWORD}@{settings.PROXY_HOST}:{settings.PROXY_PORT}"
 
 
 class REGION(Enum):
@@ -162,12 +167,26 @@ def _request(url: str) -> BeautifulSoup:
     ----------
     url : str
         The URL to request.
+    proxy : str, optional
+        The proxy URL in the format "http://username:password@proxy_host:proxy_port".
 
     Returns
     -------
     BeautifulSoup
         The parsed HTML content.
     """
+
+    proxy = ProxyChecker.get_random_proxy()
+    print(proxy)
+
+    proxy_handler = ProxyHandler({"http": proxy, "https": proxy})
+    # auth_handler = HTTPBasicAuthHandler()
+    # opener = build_opener(proxy_handler, auth_handler)
+    opener = build_opener(proxy_handler)
+    install_opener(opener)
+    install_opener(opener)
+
+    # Perform the request and parse the content
     return BeautifulSoup(urlopen(url).read().decode("utf-8"), "html.parser")
 
 
@@ -231,7 +250,10 @@ def _get_editions(soup: BeautifulSoup) -> list:
         meta = meta.replace("true", "True")
         meta = meta.replace("null", "None")
         meta = ast.literal_eval(meta)
-        if meta["ctaSubType"] != "add_to_cart":
+        try:
+            if meta["ctaSubType"] != "add_to_cart":
+                continue
+        except Exception:
             continue
 
         title = a.find("h3").text
@@ -280,19 +302,31 @@ def _scrap_retrieve(soup: BeautifulSoup) -> dict:
         - "currency" (str): The currency code for the price.
 
     """
-    title = soup.find("h1").text
-    pltfrm = soup.find(
-        "dd", {"data-qa": "gameInfo#releaseInformation#platform-value"}
-    ).text
-    rd = soup.find(
-        "dd", {"data-qa": "gameInfo#releaseInformation#releaseDate-value"}
-    ).text
+    try:
+        title = soup.find("h1").text
+    except Exception:
+        title = None
+    try:
+        pltfrm = soup.find(
+            "dd", {"data-qa": "gameInfo#releaseInformation#platform-value"}
+        ).text
+    except Exception:
+        pltfrm = None
+    try:
+        rd = soup.find(
+            "dd", {"data-qa": "gameInfo#releaseInformation#releaseDate-value"}
+        ).text
+    except Exception:
+        rd = None
     pblshr = soup.find(
         "dd", {"data-qa": "gameInfo#releaseInformation#publisher-value"}
     ).text
-    genres = soup.find(
-        "dd", {"data-qa": "gameInfo#releaseInformation#genre-value"}
-    ).text
+    try:
+        genres = soup.find(
+            "dd", {"data-qa": "gameInfo#releaseInformation#genre-value"}
+        ).text
+    except Exception:
+        rd = None
     editions = _get_editions(soup)
     return {
         "title": title,
@@ -331,7 +365,10 @@ def list_games(region: REGION = REGION.USA, page: int = 1) -> tuple:
         raise RegionInvalidError
 
     url = _get_list_url(region, page)
-    soup = _request(url)
+    try:
+        soup = _request(url)
+    except Exception:
+        soup = _request(url)
     last_page = int(soup.find("ol").find_all("span")[-1].text)
     cards = soup.find_all("li", class_="psw-l-w-1/2@mobile-s")
     games = [
@@ -387,5 +424,8 @@ def retrieve_game(concept_id: str, region: REGION = REGION.USA) -> dict:
     if region not in REGION:
         raise RegionInvalidError
     url = _get_retrieve_url(concept_id, region)
-    soup = _request(url)
+    try:
+        soup = _request(url)
+    except Exception:
+        soup = _request(url)
     return _scrap_retrieve(soup)

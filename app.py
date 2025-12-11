@@ -4,10 +4,29 @@ from contextlib import asynccontextmanager
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from loguru import logger
 
 from api import api_app
+from tools.free_proxy import ProxyChecker
+from workers.playstation_store_worker import PlaystationStoreWorker
 
-app = FastAPI()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    asyncio.create_task(ProxyChecker.start_updating_proxies(interval=60))
+
+    await asyncio.sleep(10)
+    worker = PlaystationStoreWorker()
+    logger.info("▶️ Запуск фонового воркера PlaystationStoreWorker")
+    worker_task = asyncio.create_task(worker.run())
+
+    yield
+    logger.info("⏹ Остановка фонового воркера")
+    worker.stop = True
+    await worker_task
+
+
+app = FastAPI(lifespan=lifespan)
 
 app.mount("/api", api_app, "API")
 app.add_middleware(
